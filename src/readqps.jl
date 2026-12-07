@@ -132,7 +132,17 @@ QPSData() = QPSData{Float64}()
 
 _pos_inf(::Type{T}) where {T <: AbstractFloat} = T(Inf)
 _pos_inf(::Type{Rational{I}}) where {I <: Integer} = one(I) // zero(I)
-_pos_inf(::Type{T}) where {T <: Real} = typemax(T)
+function _pos_inf(::Type{T}) where {T <: Real}
+  if applicable(typemax, T)
+    m = typemax(T)
+    isinf(m) && return m
+  end
+  throw(
+    ArgumentError(
+      "Scalar type $T cannot represent infinite bounds; use an AbstractFloat or Rational type",
+    ),
+  )
+end
 _neg_inf(::Type{T}) where {T <: Real} = -_pos_inf(T)
 
 function _parse_val(::Type{T}, s::AbstractString) where {T <: Real}
