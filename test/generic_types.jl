@@ -1,3 +1,10 @@
+struct _TestSeekableIO{S <: IO} <: IO
+  io::S
+end
+Base.eof(w::_TestSeekableIO) = eof(w.io)
+Base.read(w::_TestSeekableIO, ::Type{UInt8}) = read(w.io, UInt8)
+Base.seekstart(w::_TestSeekableIO) = (seekstart(w.io); w)
+
 @testset "Generic scalar types and exact Rationals" begin
   @testset "Exact ASCII decimal rational parser" begin
     parse_rat = QPSReader._parse_val
@@ -132,5 +139,16 @@
     @test qp_stream.nvar == 2
     @test qp_stream.ncon == 2
     @test qp_stream.c == Rational{BigInt}[3 // 2, -2]
+
+    # Custom seekable IO wrapper (neither IOStream nor IOBuffer) must still rewind on reread
+    wrapped = _TestSeekableIO(IOBuffer(mps_text))
+    qp_first = with_logger(Logging.NullLogger()) do
+      readqps(Rational{BigInt}, wrapped)
+    end
+    qp_reread = with_logger(Logging.NullLogger()) do
+      readqps(Rational{BigInt}, wrapped)
+    end
+    @test qp_first.nvar == 2 && qp_reread.nvar == 2
+    @test qp_reread.c == Rational{BigInt}[3 // 2, -2]
   end
 end
