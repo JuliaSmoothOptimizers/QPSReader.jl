@@ -122,6 +122,11 @@ mutable struct QPSData
     # `RTYPE_LessThan`     <--> less-than constraint (`'L'`)
     # `RTYPE_GreaterThan`  <--> greater-than constraint (`'G'`)
     contypes::Vector{RowType}
+
+    # Indicator constraints (`INDICATORS` section: `IF <row> <var> <0|1>`)
+    indrows::Vector{Int}
+    indvars::Vector{Int}
+    indvals::Vector{Int}
 end
 ```
 Rows and variables are indexed in the order in which they are read.
