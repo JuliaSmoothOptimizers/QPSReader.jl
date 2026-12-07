@@ -785,14 +785,31 @@ function read_quadobj_line!(qps::QPSData, card::MPSCard)
   return nothing
 end
 
+function _card_field(card::MPSCard, idx::Int)
+  idx == 1 && return card.f1
+  idx == 2 && return card.f2
+  idx == 3 && return card.f3
+  idx == 4 && return card.f4
+  idx == 5 && return card.f5
+  return card.f6
+end
+
+function _effective_nfields(card::MPSCard)
+  n = card.nfields
+  while n > 0 && isempty(_card_field(card, n))
+    n -= 1
+  end
+  return n
+end
+
 function read_indicators_line!(
   qps::QPSData,
   card::MPSCard,
   ranged_rows::BitSet = BitSet(),
   indicator_rows::BitSet = BitSet(),
 )
-  (3 <= card.nfields <= 4) ||
-    error("Line $(card.nline) in INDICATORS section must have 3 or 4 fields")
+  nfields = _effective_nfields(card)
+  (3 <= nfields <= 4) || error("Line $(card.nline) in INDICATORS section must have 3 or 4 fields")
   card.f1 == "IF" ||
     error("Expected 'IF' in INDICATORS section at line $(card.nline), got '$(card.f1)'")
 
@@ -810,7 +827,7 @@ function read_indicators_line!(
   col = get(qps.varindices, varname, 0)
   col > 0 || error("Unknown column $varname in INDICATORS section at line $(card.nline)")
 
-  act = if card.nfields == 4
+  act = if nfields == 4
     v = tryparse(Int, card.f4)
     if v === nothing
       vf = tryparse(Float64, card.f4)
@@ -992,6 +1009,16 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
     # Set correct variable type
     if vt == VTYPE_Marked
       qpsdat.vartypes[j] = VTYPE_Integer
+    end
+  end
+
+  # Validate that all indicator control variables have an integer binary domain within [0, 1]
+  for col in qpsdat.indvars
+    vt = qpsdat.vartypes[col]
+    if !(vt == VTYPE_Binary || vt == VTYPE_Integer) || qpsdat.lvar[col] < 0 || qpsdat.uvar[col] > 1
+      error(
+        "Indicator variable $(qpsdat.varnames[col]) must be binary (integer with bounds within [0, 1])",
+      )
     end
   end
 
