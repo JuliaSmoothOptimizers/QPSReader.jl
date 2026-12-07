@@ -49,6 +49,46 @@ ENDATA
     @test qps.lcon[3] == 4.0
   end
 
+  @testset "80-column space-padded FixedMPS and BOUNDS after INDICATORS" begin
+    ind_line_1 = rpad(" IF c1        y                    1", 80)
+    ind_line_2 = rpad(" IF c2        z", 80)
+    ind_line_3 = rpad(" IF c3        w                    0", 36)
+    mps_padded = """
+NAME          PaddedInd
+ROWS
+ N  obj
+ L  c1
+ L  c2
+ L  c3
+COLUMNS
+    x         obj                1.0    c1                 1.0
+    x         c2                 1.0    c3                 1.0
+    MARK0000  'MARKER'     'INTORG'
+    y         c1                 0.0
+    MARK0001  'MARKER'     'INTEND'
+    z         c2                 0.0
+    w         c3                 0.0
+RHS
+    rhs       c1                10.0    c2                20.0
+    rhs       c3                30.0
+INDICATORS
+$ind_line_1
+$ind_line_2
+$ind_line_3
+BOUNDS
+ UI bnd       z                  1.0
+ BV bnd       w
+ FX bnd       w                  0.0
+ENDATA
+"""
+    qps = with_logger(Logging.NullLogger()) do
+      readqps(IOBuffer(mps_padded); mpsformat = :fixed)
+    end
+    @test qps.indrows == [1, 2, 3]
+    @test qps.indvars == [2, 3, 4]
+    @test qps.indvals == [1, 1, 0]
+  end
+
   @testset "Inline and two-line OBJSENSE variants" begin
     for (header_block, expected) in (
         ("OBJSENSE MIN", :min),
@@ -140,6 +180,44 @@ ENDATA
 """
     @test_throws ErrorException with_logger(Logging.NullLogger()) do
       readqps(IOBuffer(bad_val))
+    end
+
+    # Continuous variable used as indicator controller
+    bad_cont = """
+NAME          BadContInd
+ROWS
+ N  obj
+ L  c1
+COLUMNS
+    x         obj                1.0    c1                 1.0
+    y         c1                 1.0
+BOUNDS
+ UP bnd       y                  1.0
+INDICATORS
+ IF c1 y 1
+ENDATA
+"""
+    @test_throws ErrorException with_logger(Logging.NullLogger()) do
+      readqps(IOBuffer(bad_cont))
+    end
+
+    # Non-binary integer variable ([0, 2]) used as indicator controller
+    bad_int = """
+NAME          BadIntInd
+ROWS
+ N  obj
+ L  c1
+COLUMNS
+    x         obj                1.0    c1                 1.0
+    y         c1                 1.0
+BOUNDS
+ UI bnd       y                  2.0
+INDICATORS
+ IF c1 y 1
+ENDATA
+"""
+    @test_throws ErrorException with_logger(Logging.NullLogger()) do
+      readqps(IOBuffer(bad_int))
     end
   end
 end
