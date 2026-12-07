@@ -53,27 +53,27 @@ An Enum of possible variable types.
   VTYPE_SemiInteger
 end
 
-mutable struct QPSData
+mutable struct QPSData{T <: Real}
   nvar::Int                        # number of variables
   ncon::Int                        # number of constraints
   objsense::Symbol                 # :min, :max or :notset
-  c0::Float64                      # constant term in objective
-  c::Vector{Float64}               # linear term in objective
+  c0::T                            # constant term in objective
+  c::Vector{T}                     # linear term in objective
 
   # Quadratic objective, in COO format
   qrows::Vector{Int}
   qcols::Vector{Int}
-  qvals::Vector{Float64}
+  qvals::Vector{T}
 
   # Constraint matrix, in COO format
   arows::Vector{Int}
   acols::Vector{Int}
-  avals::Vector{Float64}
+  avals::Vector{T}
 
-  lcon::Vector{Float64}            # constraints lower bounds
-  ucon::Vector{Float64}            # constraints upper bounds
-  lvar::Vector{Float64}            # variables lower bounds
-  uvar::Vector{Float64}            # variables upper bounds
+  lcon::Vector{T}                  # constraints lower bounds
+  ucon::Vector{T}                  # constraints upper bounds
+  lvar::Vector{T}                  # variables lower bounds
+  uvar::Vector{T}                  # variables upper bounds
 
   name::Union{Nothing, String}     # problem name
   objname::Union{Nothing, String}  # objective function name
@@ -98,22 +98,22 @@ mutable struct QPSData
   contypes::Vector{RowType}
 
   # Constructor
-  QPSData() = new(
+  QPSData{T}() where {T <: Real} = new{T}(
     0,
     0,
     :notset,
-    0.0,
-    Float64[],
+    zero(T),
+    T[],
     Int[],
     Int[],
-    Float64[],
+    T[],
     Int[],
     Int[],
-    Float64[],
-    Float64[],
-    Float64[],
-    Float64[],
-    Float64[],
+    T[],
+    T[],
+    T[],
+    T[],
+    T[],
     nothing,
     nothing,
     nothing,
@@ -126,6 +126,78 @@ mutable struct QPSData
     VariableType[],
     RowType[],
   )
+end
+
+QPSData() = QPSData{Float64}()
+
+_pos_inf(::Type{T}) where {T <: AbstractFloat} = T(Inf)
+_pos_inf(::Type{Rational{I}}) where {I <: Integer} = one(I) // zero(I)
+_pos_inf(::Type{T}) where {T <: Real} = typemax(T)
+_neg_inf(::Type{T}) where {T <: Real} = -_pos_inf(T)
+
+function _parse_val(::Type{T}, s::AbstractString) where {T <: Real}
+  if occursin('D', s) || occursin('d', s)
+    return parse(T, replace(s, 'D' => 'e', 'd' => 'e'))
+  end
+  return parse(T, s)
+end
+
+_parse_val(::Type{Rational{I}}, s::AbstractString) where {I <: Integer} = _parse_rational(I, s)
+
+function _parse_rational(::Type{I}, raw::AbstractString) where {I <: Integer}
+  s = strip(raw)
+  isempty(s) && throw(ArgumentError("cannot parse empty string as Rational{$I}"))
+  occursin("//", s) && return parse(Rational{I}, s)
+
+  sgn = 1
+  idx = firstindex(s)
+  if s[idx] == '+'
+    idx = nextind(s, idx)
+  elseif s[idx] == '-'
+    sgn = -1
+    idx = nextind(s, idx)
+  end
+  idx > lastindex(s) && throw(ArgumentError("invalid rational literal: $(repr(raw))"))
+  body = SubString(s, idx)
+
+  exp_idx = findfirst(c -> (c == 'e' || c == 'E' || c == 'd' || c == 'D'), body)
+  if exp_idx === nothing
+    mant = body
+    exp_val = 0
+  else
+    mant = SubString(body, 1, prevind(body, exp_idx))
+    exp_str = SubString(body, nextind(body, exp_idx))
+    exp_val = parse(Int, exp_str)
+  end
+
+  dot_idx = findfirst(==('.'), mant)
+  if dot_idx === nothing
+    int_str = mant
+    frac_str = SubString(mant, 1, 0)
+  else
+    int_str = SubString(mant, 1, prevind(mant, dot_idx))
+    frac_str = SubString(mant, nextind(mant, dot_idx))
+  end
+
+  (isempty(int_str) && isempty(frac_str)) &&
+    throw(ArgumentError("invalid rational literal: $(repr(raw))"))
+  (all(c -> '0' <= c <= '9', int_str) && all(c -> '0' <= c <= '9', frac_str)) ||
+    throw(ArgumentError("invalid rational literal: $(repr(raw))"))
+
+  nfrac = length(frac_str)
+  int_part = isempty(int_str) ? BigInt(0) : parse(BigInt, int_str)
+  frac_part = isempty(frac_str) ? BigInt(0) : parse(BigInt, frac_str)
+  big_num = int_part * (BigInt(10)^nfrac) + frac_part
+  iszero(big_num) && return zero(I) // one(I)
+  sgn < 0 && (big_num = -big_num)
+
+  shift = exp_val - nfrac
+  big_rat = if shift >= 0
+    (big_num * (BigInt(10)^shift)) // BigInt(1)
+  else
+    big_num // (BigInt(10)^(-shift))
+  end
+  return I === BigInt ? big_rat : Rational{I}(I(numerator(big_rat)), I(denominator(big_rat)))
 end
 
 abstract type MPSFormat end
@@ -403,7 +475,7 @@ end
 """
     read_rows_line
 """
-function read_rows_line!(qps::QPSData, card::MPSCard)
+function read_rows_line!(qps::QPSData{T}, card::MPSCard) where {T <: Real}
   # Sanity check
   card.nfields >= 2 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -439,20 +511,26 @@ function read_rows_line!(qps::QPSData, card::MPSCard)
   # Populate default values for right-hand sides
   # TODO: it would be more efficient to allocate memory only once
   if rtype == RTYPE_EqualTo
-    push!(qps.lcon, 0.0)
-    push!(qps.ucon, 0.0)
+    push!(qps.lcon, zero(T))
+    push!(qps.ucon, zero(T))
   elseif rtype == RTYPE_GreaterThan
-    push!(qps.lcon, 0.0)
-    push!(qps.ucon, Inf)
+    push!(qps.lcon, zero(T))
+    push!(qps.ucon, _pos_inf(T))
   elseif rtype == RTYPE_LessThan
-    push!(qps.lcon, -Inf)
-    push!(qps.ucon, 0.0)
+    push!(qps.lcon, _neg_inf(T))
+    push!(qps.ucon, zero(T))
   end
 
   return nothing
 end
 
-function read_columns_line!(qps::QPSData, card::MPSCard; integer_section::Bool = false)
+function read_columns_line!(
+  qps::QPSData{T},
+  card::MPSCard,
+  lvar_has_bnd::Vector{Bool},
+  uvar_has_bnd::Vector{Bool};
+  integer_section::Bool = false,
+) where {T <: Real}
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -464,18 +542,20 @@ function read_columns_line!(qps::QPSData, card::MPSCard; integer_section::Bool =
     # new variable
     qps.nvar += 1
     push!(qps.varnames, varname)
-    push!(qps.c, 0.0)
+    push!(qps.c, zero(T))
 
     # Record variable type
     push!(qps.vartypes, (integer_section ? VTYPE_Marked : VTYPE_Continuous))
 
-    # Populate default variable bounds
-    push!(qps.lvar, NaN)
-    push!(qps.uvar, NaN)
+    # Populate placeholder variable bounds
+    push!(qps.lvar, zero(T))
+    push!(qps.uvar, _pos_inf(T))
+    push!(lvar_has_bnd, false)
+    push!(uvar_has_bnd, false)
   end
 
   fun = card.f2
-  val = parse(Float64, card.f3)
+  val = _parse_val(T, card.f3)
 
   row = get(qps.conindices, fun, -2)
   if row == 0
@@ -498,7 +578,7 @@ function read_columns_line!(qps::QPSData, card::MPSCard; integer_section::Bool =
 
   # Read second par of the fields
   fun = card.f4
-  val = parse(Float64, card.f5)
+  val = _parse_val(T, card.f5)
 
   row = get(qps.conindices, fun, -2)
   if row == 0
@@ -520,7 +600,7 @@ function read_columns_line!(qps::QPSData, card::MPSCard; integer_section::Bool =
   return nothing
 end
 
-function read_rhs_line!(qps::QPSData, card::MPSCard)
+function read_rhs_line!(qps::QPSData{T}, card::MPSCard) where {T <: Real}
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -536,7 +616,7 @@ function read_rhs_line!(qps::QPSData, card::MPSCard)
   end
 
   fun = card.f2
-  val = parse(Float64, card.f3)
+  val = _parse_val(T, card.f3)
   row = get(qps.conindices, fun, -2)
   if row == 0
     # Objective row
@@ -562,7 +642,7 @@ function read_rhs_line!(qps::QPSData, card::MPSCard)
   card.nfields >= 5 || return nothing
 
   fun = card.f4
-  val = parse(Float64, card.f5)
+  val = _parse_val(T, card.f5)
   row = get(qps.conindices, fun, -2)
   if row == 0
     # Objective row
@@ -600,7 +680,7 @@ row type       sign of r       h          u
     E              -          b - |r|      b
 ```
 """
-function read_ranges_line!(qps::QPSData, card::MPSCard)
+function read_ranges_line!(qps::QPSData{T}, card::MPSCard) where {T <: Real}
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -616,7 +696,7 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
   end
 
   rowname = card.f2
-  val = parse(Float64, card.f3)
+  val = _parse_val(T, card.f3)
   row = get(qps.conindices, rowname, -2)
   if row == 0 || row == -1
     # Objective row
@@ -624,7 +704,7 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
   elseif row > 0
     rtype = qps.contypes[row]
     if rtype == RTYPE_EqualTo
-      if val >= 0.0
+      if val >= zero(T)
         qps.ucon[row] += val
       else
         qps.lcon[row] += val
@@ -642,7 +722,7 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
   card.nfields >= 5 || return nothing
 
   rowname = card.f4
-  val = parse(Float64, card.f5)
+  val = _parse_val(T, card.f5)
   row = get(qps.conindices, rowname, -2)
   if row == 0 || row == -1
     # Objective row
@@ -650,7 +730,7 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
   elseif row > 0
     rtype = qps.contypes[row]
     if rtype == RTYPE_EqualTo
-      if val >= 0.0
+      if val >= zero(T)
         qps.ucon[row] += val
       else
         qps.lcon[row] += val
@@ -668,7 +748,12 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
   return nothing
 end
 
-function read_bounds_line!(qps::QPSData, card::MPSCard)
+function read_bounds_line!(
+  qps::QPSData{T},
+  card::MPSCard,
+  lvar_has_bnd::Vector{Bool},
+  uvar_has_bnd::Vector{Bool},
+) where {T <: Real}
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -690,19 +775,25 @@ function read_bounds_line!(qps::QPSData, card::MPSCard)
   btype = card.f1
 
   if btype == "FR"
-    qps.lvar[col] = -Inf
-    qps.uvar[col] = Inf
+    qps.lvar[col] = _neg_inf(T)
+    qps.uvar[col] = _pos_inf(T)
+    lvar_has_bnd[col] = true
+    uvar_has_bnd[col] = true
     return nothing
   elseif btype == "MI"
-    qps.lvar[col] = -Inf
+    qps.lvar[col] = _neg_inf(T)
+    lvar_has_bnd[col] = true
     return nothing
   elseif btype == "PL"
-    qps.uvar[col] = Inf
+    qps.uvar[col] = _pos_inf(T)
+    uvar_has_bnd[col] = true
     return nothing
   elseif btype == "BV"
     qps.vartypes[col] = VTYPE_Binary
-    qps.lvar[col] = 0
-    qps.uvar[col] = 1
+    qps.lvar[col] = zero(T)
+    qps.uvar[col] = one(T)
+    lvar_has_bnd[col] = true
+    uvar_has_bnd[col] = true
     return nothing
   elseif btype == "SC"
     # TODO: warning?
@@ -711,35 +802,41 @@ function read_bounds_line!(qps::QPSData, card::MPSCard)
   end
 
   card.nfields >= 4 || error("At least 4 fields are required for $btype bounds")
-  val = parse(Float64, card.f4)
+  val = _parse_val(T, card.f4)
 
   if btype == "LO"
     qps.lvar[col] = val
+    lvar_has_bnd[col] = true
   elseif btype == "UP"
     qps.uvar[col] = val
+    uvar_has_bnd[col] = true
   elseif btype == "FX"
     qps.lvar[col] = val
     qps.uvar[col] = val
+    lvar_has_bnd[col] = true
+    uvar_has_bnd[col] = true
   elseif btype == "LI"
     # Integer variable
     qps.vartypes[col] = VTYPE_Integer
     qps.lvar[col] = val
+    lvar_has_bnd[col] = true
   elseif btype == "UI"
     # Integer variable
     qps.vartypes[col] = VTYPE_Integer
     qps.uvar[col] = val
+    uvar_has_bnd[col] = true
   end
 
   return nothing
 end
 
-function read_quadobj_line!(qps::QPSData, card::MPSCard)
+function read_quadobj_line!(qps::QPSData{T}, card::MPSCard) where {T <: Real}
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
   colname = card.f1
   rowname = card.f2
-  val = parse(Float64, card.f3)
+  val = _parse_val(T, card.f3)
 
   col = get(qps.varindices, colname, 0)
   col > 0 || error("Unknown variable $colname")
@@ -753,13 +850,18 @@ function read_quadobj_line!(qps::QPSData, card::MPSCard)
   return nothing
 end
 
-function readqps(filename::String; mpsformat::Symbol = :free)
+readqps(filename::AbstractString; mpsformat::Symbol = :free) =
+  readqps(Float64, filename; mpsformat = mpsformat)
+
+function readqps(::Type{T}, filename::AbstractString; mpsformat::Symbol = :free) where {T <: Real}
   open(filename, "r") do qps
-    return readqps(qps; mpsformat = mpsformat)
+    return readqps(T, qps; mpsformat = mpsformat)
   end
 end
 
-function readqps(qps::IO; mpsformat::Symbol = :free)
+readqps(qps::IO; mpsformat::Symbol = :free) = readqps(Float64, qps; mpsformat = mpsformat)
+
+function readqps(::Type{T}, qps::IO; mpsformat::Symbol = :free) where {T <: Real}
   name_section_read = false
   objsense_section_read = false
   rows_section_read = false
@@ -784,9 +886,11 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
 
   card = MPSCard{Tf}(0, false, false, 0, "", "", "", "", "", "")
 
-  qpsdat = QPSData()
+  qpsdat = QPSData{T}()
+  lvar_has_bnd = Bool[]
+  uvar_has_bnd = Bool[]
 
-  seekstart(qps)
+  (qps isa IOStream || qps isa IOBuffer) && seekstart(qps)
   while !eof(qps)
     line = readline(qps)
     read_card!(card, line)
@@ -859,11 +963,17 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
         end
         continue
       end
-      read_columns_line!(qpsdat, card; integer_section = integer_section)
+      read_columns_line!(
+        qpsdat,
+        card,
+        lvar_has_bnd,
+        uvar_has_bnd;
+        integer_section = integer_section,
+      )
     elseif sec == RHS
       read_rhs_line!(qpsdat, card)
     elseif sec == BOUNDS
-      read_bounds_line!(qpsdat, card)
+      read_bounds_line!(qpsdat, card, lvar_has_bnd, uvar_has_bnd)
     elseif sec == RANGES
       read_ranges_line!(qpsdat, card)
     elseif sec == QUADOBJ
@@ -878,23 +988,26 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
   # Finalize variable bounds
   # All marked integer variables with no explicit bounds
   # are converted to Integer variables with bounds [0, 1]
-  for (j, (vt, l, u)) in enumerate(zip(qpsdat.vartypes, qpsdat.lvar, qpsdat.uvar))
-    if isnan(l) && isnan(u)
+  for j = 1:(qpsdat.nvar)
+    vt = qpsdat.vartypes[j]
+    has_l = lvar_has_bnd[j]
+    has_u = uvar_has_bnd[j]
+    if !has_l && !has_u
       # Set default bounds
-      qpsdat.lvar[j] = 0.0
-      qpsdat.uvar[j] = (vt == VTYPE_Marked) ? 1.0 : Inf
-    elseif isnan(l) && !isnan(u)
+      qpsdat.lvar[j] = zero(T)
+      qpsdat.uvar[j] = (vt == VTYPE_Marked) ? one(T) : _pos_inf(T)
+    elseif !has_l && has_u
       # Only an upper bound was specified
       # Set lower bound to zero, unless upper bound is negative
-      if u < 0
-        qpsdat.lvar[j] = -Inf
+      if qpsdat.uvar[j] < zero(T)
+        qpsdat.lvar[j] = _neg_inf(T)
       else
-        qpsdat.lvar[j] = 0.0
+        qpsdat.lvar[j] = zero(T)
       end
-    elseif !isnan(l) && isnan(u)
+    elseif has_l && !has_u
       # Only a lower bound was specified
       # Set default upper bound
-      qpsdat.uvar[j] = Inf
+      qpsdat.uvar[j] = _pos_inf(T)
     end
 
     # Set correct variable type
