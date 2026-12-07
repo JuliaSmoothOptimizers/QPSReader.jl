@@ -98,6 +98,9 @@ ENDATA
         ("OBJSENSE\n  MIN", :min),
         ("OBJSENSE\n  MAX", :max),
         ("OBJSENSE\n  minimize", :min),
+        ("OBJSENSE\n  MAX \$ inline comment", :max),
+        ("OBJSENSE \$ header comment\n  MIN \$ body comment", :min),
+        ("OBJSENSE MAX \$ inline header comment", :max),
       ),
       format in (:free, :fixed)
 
