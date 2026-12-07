@@ -48,6 +48,14 @@
     @test q_rat isa QPSData{Rational{BigInt}}
     @test q_rat isa QPSData
     @test q_rat.c0 isa Rational{BigInt} && q_rat.c0 == 0 // 1
+
+    # Types without genuine infinity (e.g. Int8, Int64, BigInt) must throw ArgumentError
+    @test_throws ArgumentError QPSReader._pos_inf(Int8)
+    @test_throws ArgumentError QPSReader._pos_inf(Int64)
+    @test_throws ArgumentError QPSReader._pos_inf(BigInt)
+    @test_throws ArgumentError with_logger(Logging.NullLogger()) do
+      readqps(Int8, "dat/qp-example.qps")
+    end
   end
 
   @testset "QP example across T in (Float32, BigFloat, Rational{Int64}, Rational{BigInt})" begin
