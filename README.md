@@ -46,9 +46,11 @@ Because the SIF is a superset of QPS, QPS problems implemented as SIF files (suc
 Both fixed and free format are supported (see below for format conventions).
 To read a problem from a file:
 ```julia
-julia> qps = readqps("Q25FV47.QPS")  # Free MPS is used by default
+julia> qps = readqps("Q25FV47.QPS")  # Free MPS and Float64 are used by default
 julia> qps = readqps("Q25FV47.QPS", mpsformat=:fixed)  # uses fixed MPS format
 julia> qps = readqps("Q25FV47.QPS", mpsformat=:free)   # uses free MPS format
+julia> qps_bf = readqps(BigFloat, "Q25FV47.QPS")       # parses into QPSData{BigFloat}
+julia> qps_rat = readqps(Rational{BigInt}, "Q25FV47.QPS")  # exact decimal parsing into QPSData{Rational{BigInt}}
 ```
 
 `readqps` also accepts an `IO` object as the first argument.
@@ -69,27 +71,27 @@ end
 The `QPSData` data type is defined as follows:
 
 ```julia
-mutable struct QPSData
+mutable struct QPSData{T <: Real}
     nvar::Int                        # number of variables
     ncon::Int                        # number of constraints
     objsense::Symbol                 # :min, :max or :notset
-    c0::Float64                      # constant term in objective
-    c::Vector{Float64}               # linear term in objective
+    c0::T                            # constant term in objective
+    c::Vector{T}                     # linear term in objective
 
     # Quadratic objective, in COO format
     qrows::Vector{Int}
     qcols::Vector{Int}
-    qvals::Vector{Float64}
+    qvals::Vector{T}
 
     # Constraint matrix, in COO format
     arows::Vector{Int}
     acols::Vector{Int}
-    avals::Vector{Float64}
+    avals::Vector{T}
 
-    lcon::Vector{Float64}            # constraints lower bounds
-    ucon::Vector{Float64}            # constraints upper bounds
-    lvar::Vector{Float64}            # variables lower bounds
-    uvar::Vector{Float64}            # variables upper bounds
+    lcon::Vector{T}                  # constraints lower bounds
+    ucon::Vector{T}                  # constraints upper bounds
+    lvar::Vector{T}                  # variables lower bounds
+    uvar::Vector{T}                  # variables upper bounds
     name::Union{Nothing, String}     # problem name
     objname::Union{Nothing, String}  # objective function name
     rhsname::Union{Nothing, String}  # Name of RHS field
