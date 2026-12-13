@@ -97,6 +97,11 @@ mutable struct QPSData
   # Constraint types (senses)
   contypes::Vector{RowType}
 
+  # Indicator constraints: x[indvars[k]] == indvals[k] ==> row indrows[k] active
+  indrows::Vector{Int}
+  indvars::Vector{Int}
+  indvals::Vector{Int}
+
   # Constructor
   QPSData() = new(
     0,
@@ -125,6 +130,9 @@ mutable struct QPSData
     Dict{String, Int}(),
     VariableType[],
     RowType[],
+    Int[],
+    Int[],
+    Int[],
   )
 end
 
@@ -165,12 +173,13 @@ const RHS = 5
 const BOUNDS = 6
 const RANGES = 7
 const QUADOBJ = 8
+const INDICATORS = 9
 const OBJECT_BOUND = 10
 
 const SECTION_HEADERS = Dict{String, Int}(
   "ENDATA" => ENDATA,
   "NAME" => NAME,
-  "OBJSENSE" => OBJSENSE,  # Free MPS only
+  "OBJSENSE" => OBJSENSE,
   "ROWS" => ROWS,
   "COLUMNS" => COLUMNS,
   "RHS" => RHS,
@@ -178,6 +187,7 @@ const SECTION_HEADERS = Dict{String, Int}(
   "RANGES" => RANGES,
   "QUADOBJ" => QUADOBJ,
   "QMATRIX" => QUADOBJ,
+  "INDICATORS" => INDICATORS,
   "OBJECT BOUND" => OBJECT_BOUND,  # SIF only
 )
 
@@ -222,7 +232,10 @@ function read_card!(card::MPSCard{FixedMPS}, ln::String)
     card.f1 = String(s[1])
     # Read name, if applicable
     if card.f1 == "NAME"
-      card.f2 = String(strip(ln[15:end]))
+      card.f2 = l >= 15 ? String(strip(ln[15:end])) : (length(s) >= 2 ? String(s[2]) : "")
+      card.nfields = 2
+    elseif card.f1 == "OBJSENSE" && length(s) >= 2 && !startswith(s[2], '$')
+      card.f2 = String(s[2])
       card.nfields = 2
     elseif card.f1 == "OBJECT"
       # Check that this is a "OBJECT BOUND" line
@@ -333,6 +346,9 @@ function read_card!(card::MPSCard{FreeMPS}, ln::String)
     if card.f1 == "NAME"
       card.f2 = length(s) >= 2 ? s[2] : ""
       card.nfields = 2
+    elseif card.f1 == "OBJSENSE" && length(s) >= 2 && !startswith(s[2], '$')
+      card.f2 = String(s[2])
+      card.nfields = 2
     elseif card.f1 == "OBJECT"
       if s[2] == "BOUND"
         # OBJECT BOUND line
@@ -389,14 +405,21 @@ function read_card!(card::MPSCard{FreeMPS}, ln::String)
   return card
 end
 
-function read_objsense_line!(qps::QPSData, card::MPSCard)
-  if card.f1 == "MIN"
-    qps.objsense = :min
-  elseif card.f1 == "MAX"
-    qps.objsense = :max
+function _parse_objsense(raw::AbstractString)
+  tokens = split(raw)
+  isempty(tokens) && error("Empty objective sense line")
+  u = uppercase(tokens[1])
+  if u == "MIN" || u == "MINIMIZE"
+    return :min
+  elseif u == "MAX" || u == "MAXIMIZE"
+    return :max
   else
-    error("Unrecognized objective sense: $(card.f1)")
+    error("Unrecognized objective sense: $(tokens[1])")
   end
+end
+
+function read_objsense_line!(qps::QPSData, card::MPSCard)
+  qps.objsense = _parse_objsense(card.f1)
   return nothing
 end
 
@@ -600,7 +623,12 @@ row type       sign of r       h          u
     E              -          b - |r|      b
 ```
 """
-function read_ranges_line!(qps::QPSData, card::MPSCard)
+function read_ranges_line!(
+  qps::QPSData,
+  card::MPSCard,
+  ranged_rows::BitSet = BitSet(),
+  indicator_rows::BitSet = BitSet(),
+)
   # Sanity check
   card.nfields >= 3 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -622,6 +650,9 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
     # Objective row
     error("Encountered objective row $rowname in RANGES section")
   elseif row > 0
+    (row in indicator_rows) &&
+      error("Row $rowname cannot appear in both RANGES and INDICATORS sections")
+    push!(ranged_rows, row)
     rtype = qps.contypes[row]
     if rtype == RTYPE_EqualTo
       if val >= 0.0
@@ -648,6 +679,9 @@ function read_ranges_line!(qps::QPSData, card::MPSCard)
     # Objective row
     error("Encountered objective row $rowname in RANGES section")
   elseif row > 0
+    (row in indicator_rows) &&
+      error("Row $rowname cannot appear in both RANGES and INDICATORS sections")
+    push!(ranged_rows, row)
     rtype = qps.contypes[row]
     if rtype == RTYPE_EqualTo
       if val >= 0.0
@@ -753,6 +787,70 @@ function read_quadobj_line!(qps::QPSData, card::MPSCard)
   return nothing
 end
 
+function _card_field(card::MPSCard, idx::Int)
+  idx == 1 && return card.f1
+  idx == 2 && return card.f2
+  idx == 3 && return card.f3
+  idx == 4 && return card.f4
+  idx == 5 && return card.f5
+  return card.f6
+end
+
+function _effective_nfields(card::MPSCard)
+  n = card.nfields
+  while n > 0 && isempty(_card_field(card, n))
+    n -= 1
+  end
+  return n
+end
+
+function read_indicators_line!(
+  qps::QPSData,
+  card::MPSCard,
+  ranged_rows::BitSet = BitSet(),
+  indicator_rows::BitSet = BitSet(),
+)
+  nfields = _effective_nfields(card)
+  (3 <= nfields <= 4) || error("Line $(card.nline) in INDICATORS section must have 3 or 4 fields")
+  card.f1 == "IF" ||
+    error("Expected 'IF' in INDICATORS section at line $(card.nline), got '$(card.f1)'")
+
+  rowname = card.f2
+  row = get(qps.conindices, rowname, -2)
+  if row == 0 || row == -1
+    error("Encountered objective row $rowname in INDICATORS section at line $(card.nline)")
+  elseif row <= 0
+    error("Unknown row $rowname in INDICATORS section at line $(card.nline)")
+  end
+  (row in ranged_rows) &&
+    error("Ranged row $rowname cannot be used in INDICATORS section at line $(card.nline)")
+
+  varname = card.f3
+  col = get(qps.varindices, varname, 0)
+  col > 0 || error("Unknown column $varname in INDICATORS section at line $(card.nline)")
+
+  act = if nfields == 4
+    v = tryparse(Int, card.f4)
+    if v === nothing
+      vf = tryparse(Float64, card.f4)
+      (vf !== nothing && (vf == 0.0 || vf == 1.0)) ? Int(vf) : -1
+    else
+      v
+    end
+  else
+    1
+  end
+  (act == 0 || act == 1) ||
+    error("Invalid indicator activation value '$(card.f4)' at line $(card.nline) (must be 0 or 1)")
+
+  push!(indicator_rows, row)
+  push!(qps.indrows, row)
+  push!(qps.indvars, col)
+  push!(qps.indvals, act)
+
+  return nothing
+end
+
 function readqps(filename::String; mpsformat::Symbol = :free)
   open(filename, "r") do qps
     return readqps(qps; mpsformat = mpsformat)
@@ -768,9 +866,12 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
   bounds_section_read = false
   ranges_section_read = false
   quadobj_section_read = false
+  indicators_section_read = false
   endata_read = false
 
   integer_section = false
+  ranged_rows = BitSet()
+  indicator_rows = BitSet()
 
   sec = -1
 
@@ -805,6 +906,9 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
       elseif sec == OBJSENSE
         objsense_section_read && error("more than one OBJSENSE section specified")
         objsense_section_read = true
+        if card.nfields >= 2
+          qpsdat.objsense = _parse_objsense(card.f2)
+        end
       elseif sec == ROWS
         rows_section_read && error("more than one ROWS section specified")
         rows_section_read = true
@@ -831,6 +935,11 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
         quadobj_section_read && error("more than one QUADOBJ section specified")
         columns_section_read || error("COLUMNS section must come before QUADOBJ section")
         quadobj_section_read = true
+      elseif sec == INDICATORS
+        indicators_section_read && error("more than one INDICATORS section specified")
+        rows_section_read || error("ROWS section must come before INDICATORS section")
+        columns_section_read || error("COLUMNS section must come before INDICATORS section")
+        indicators_section_read = true
       elseif sec == ENDATA
         endata_read && error("more than one ENDATA section specified")
         endata_read = true
@@ -843,8 +952,8 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
 
     # Line is not a comment/empty line, nor a section header
     if sec == OBJSENSE
-      # Parse objective sense
-      read_objsense_line!(qpsdat, card)
+      # Parse objective sense (use raw line so fixed-MPS column 4 does not split "  MIN")
+      qpsdat.objsense = _parse_objsense(line)
     elseif sec == ROWS
       read_rows_line!(qpsdat, card)
     elseif sec == COLUMNS
@@ -865,9 +974,11 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
     elseif sec == BOUNDS
       read_bounds_line!(qpsdat, card)
     elseif sec == RANGES
-      read_ranges_line!(qpsdat, card)
+      read_ranges_line!(qpsdat, card, ranged_rows, indicator_rows)
     elseif sec == QUADOBJ
       read_quadobj_line!(qpsdat, card)
+    elseif sec == INDICATORS
+      read_indicators_line!(qpsdat, card, ranged_rows, indicator_rows)
     else
       error("Unexpected section $sec in line\n$line")
     end
@@ -900,6 +1011,16 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
     # Set correct variable type
     if vt == VTYPE_Marked
       qpsdat.vartypes[j] = VTYPE_Integer
+    end
+  end
+
+  # Validate that all indicator control variables have an integer binary domain within [0, 1]
+  for col in qpsdat.indvars
+    vt = qpsdat.vartypes[col]
+    if !(vt == VTYPE_Binary || vt == VTYPE_Integer) || qpsdat.lvar[col] < 0 || qpsdat.uvar[col] > 1
+      error(
+        "Indicator variable $(qpsdat.varnames[col]) must be binary (integer with bounds within [0, 1])",
+      )
     end
   end
 
