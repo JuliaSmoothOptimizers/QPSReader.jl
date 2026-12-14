@@ -138,8 +138,8 @@ The following conventions are enforced:
 ### Rim data
 
 * Multiple objective rows
-    * The first `N`-type row encountered in the `ROWS` section is recorded as the objective function, and its name is stored in `objname`.
-    * If an additional `N`-type row is present, a `warning`-level log is displayed. Subsequent `N`-type rows are ignored.
+    * An optional `OBJNAME` section before `ROWS` selects the `N`-type row to use as the objective. The default is the first `N` row. The reader stores its name in `objname`.
+    * Each other `N`-type row is treated as a rim objective row and produces a `warning`-level log.
     * Each time a rim objective row is encountered in the `COLUMNS` or `RHS` section, the corresponding coefficients are skipped, and an `error`-level log is displayed.
 
 * Multiple RHS / Range / Bound fields

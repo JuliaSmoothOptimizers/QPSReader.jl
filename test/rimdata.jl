@@ -27,6 +27,28 @@
         @test qp.c == [1.5, -2.1]
       end
 
+      @testset "Named objective" begin
+        problem = read(joinpath(@__DIR__, "dat", "rim_obj.qps"), String)
+        for section in ("OBJNAME\n obj2", "OBJNAME obj2")
+          input = replace(problem, "ROWS" => "$section\nROWS"; count = 1)
+          qp = with_logger(NullLogger()) do
+            readqps(IOBuffer(input); mpsformat = format)
+          end
+          @test qp.objname == "obj2"
+          @test qp.conindices["obj1"] == -1
+          @test qp.conindices["obj2"] == 0
+          @test qp.c == [2.2, -2.2]
+          @test qp.c0 == 4.2
+        end
+        for name in ("missing", "r1")
+          input = replace(problem, "ROWS" => "OBJNAME\n $name\nROWS"; count = 1)
+          @test_throws ErrorException readqps(IOBuffer(input); mpsformat = format)
+        end
+        rows_only = first(split(problem, "COLUMNS")) * "ENDATA\n"
+        input = replace(rows_only, "ROWS" => "OBJNAME\n absent\nROWS"; count = 1)
+        @test_throws ErrorException readqps(IOBuffer(input); mpsformat = format)
+      end
+
       @testset "Columns" begin end
 
       @testset "QuadObj" begin end

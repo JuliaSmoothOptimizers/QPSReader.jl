@@ -166,11 +166,13 @@ const BOUNDS = 6
 const RANGES = 7
 const QUADOBJ = 8
 const OBJECT_BOUND = 10
+const OBJNAME = 11
 
 const SECTION_HEADERS = Dict{String, Int}(
   "ENDATA" => ENDATA,
   "NAME" => NAME,
   "OBJSENSE" => OBJSENSE,  # Free MPS only
+  "OBJNAME" => OBJNAME,
   "ROWS" => ROWS,
   "COLUMNS" => COLUMNS,
   "RHS" => RHS,
@@ -403,7 +405,7 @@ end
 """
     read_rows_line
 """
-function read_rows_line!(qps::QPSData, card::MPSCard)
+function read_rows_line!(qps::QPSData, card::MPSCard, requested_objname = nothing)
   # Sanity check
   card.nfields >= 2 || error("Line $(card.nline) contains only $(card.nfields) fields")
 
@@ -412,7 +414,7 @@ function read_rows_line!(qps::QPSData, card::MPSCard)
 
   if rtype == RTYPE_Objective
     # Objective row
-    if qps.objname === nothing
+    if qps.objname === nothing && (requested_objname === nothing || rowname == requested_objname)
       # Record objective
       qps.objname = rowname
       qps.conindices[rowname] = 0
@@ -762,6 +764,7 @@ end
 function readqps(qps::IO; mpsformat::Symbol = :free)
   name_section_read = false
   objsense_section_read = false
+  requested_objname = nothing
   rows_section_read = false
   columns_section_read = false
   rhs_section_read = false
@@ -789,13 +792,24 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
   seekstart(qps)
   while !eof(qps)
     line = readline(qps)
-    read_card!(card, line)
-
     card.nline += 1
+    if sec == OBJNAME && !isempty(line) && isspace(first(line))
+      # The objective name occupies a line of its own, including in a fixed-format file.
+      name = strip(line)
+      isempty(name) && continue
+      requested_objname === nothing || error("More than one name in OBJNAME at line $(card.nline)")
+      requested_objname = String(name)
+      continue
+    end
+    read_card!(card, line)
 
     card.iscomment && continue
 
     if card.isheader
+      sec == OBJNAME && requested_objname === nothing && error("Missing objective name in OBJNAME")
+      if sec == ROWS && requested_objname !== nothing && qpsdat.objname === nothing
+        error("OBJNAME '$requested_objname' does not name an N row")
+      end
       sec = section_header(card.f1)
       if sec == NAME
         name_section_read && error("more than one NAME section specified")
@@ -805,6 +819,13 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
       elseif sec == OBJSENSE
         objsense_section_read && error("more than one OBJSENSE section specified")
         objsense_section_read = true
+      elseif sec == OBJNAME
+        rows_section_read && error("OBJNAME section must come before ROWS section")
+        requested_objname === nothing || error("more than one OBJNAME section specified")
+        fields = split(line; limit = 2)
+        if length(fields) == 2
+          requested_objname = String(strip(fields[2]))
+        end
       elseif sec == ROWS
         rows_section_read && error("more than one ROWS section specified")
         rows_section_read = true
@@ -846,7 +867,7 @@ function readqps(qps::IO; mpsformat::Symbol = :free)
       # Parse objective sense
       read_objsense_line!(qpsdat, card)
     elseif sec == ROWS
-      read_rows_line!(qpsdat, card)
+      read_rows_line!(qpsdat, card, requested_objname)
     elseif sec == COLUMNS
       # Check if card is marker
       if card.f2 == "'MARKER'"
